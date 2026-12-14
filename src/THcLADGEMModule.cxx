@@ -242,7 +242,7 @@ THaAnalysisObject::EStatus THcLADGEMModule::Init(const TDatime &date) {
 
   if( fMakeCommonModePlots && !fCommonModePlotsInitialized ){
 
-    //std::cout << "SBSGEMModule::Begin: making common-mode histograms for module " << GetName() << std::endl;
+    //std::cout << "LADGEMModule::Begin: making common-mode histograms for module " << GetName() << std::endl;
     //U strips:
    
     fCommonModeDistU = new TH2D( TString::Format( "hcommonmodeU_%s", detname.Data() ), "U/X strips common-mode (user); APV card; Common-mode - Common-mode mean (user)", fNAPVs_U, -0.5, fNAPVs_U-0.5, 500, -200.0,500.0 );
@@ -1078,6 +1078,7 @@ Int_t THcLADGEMModule::GetChannelMap(const char *prefix, const TDatime &date) {
     fTcoarse_by_APV.push_back(0);
     fTfine_by_APV.push_back(0);
     fTimeStamp_ns_by_APV.push_back(0);
+    fTdiff_mpdcoarse_TS_by_APV.push_back(0);
 
     // CommonMode related stuff
     fCommonModeResultContainer_by_APV[mapline].resize(fNeventsCommonModeLookBack * fN_MPD_TIME_SAMP);
@@ -1146,19 +1147,42 @@ Int_t THcLADGEMModule::DefineVariables(EMode mode) {
       {"strip.ADCavg", "average of ADC samples on a strip", kDouble, 0, &(fStripADCavg[0]), &fNstrips_hit},
       {nullptr}};
 
-  DefineVarsFromList(vars, mode);
+  Int_t ret = kOK;
+  Int_t status = DefineVarsFromList(vars, mode);
+  if (status != kOK)
+    ret = status;
 
   // Add variable for number of 2D hits
   VarDef vars2D[] = {{"n2Dhits", "Number of 2D hits", kUInt, 0, &fN2Dhits}, {nullptr}};
 
-  DefineVarsFromList(vars2D, mode);
+  status = DefineVarsFromList(vars2D, mode);
+  if (ret == kOK && status != kOK)
+    ret = status;
 
   VarDef varClus[] = {
     {"nclusters", "Number of clusters", kInt, 0, &fNClus},
     {nullptr}
   };
 
-  return DefineVarsFromList(varClus, mode);
+  RVarDef vartiming[] = {
+    { "time.T0_by_APV", "Coarse MPD timestamp of first event", "fT0_by_APV" },
+    { "time.Tref_coarse", "Reference coarse MPD time stamp for this event", "fTref_coarse" },
+    { "time.Tcoarse_by_APV", "Coarse MPD timestamp by APV relative to Tref_coarse", "fTcoarse_by_APV" },
+    { "time.Tfine_by_APV", "Fine MPD timestamp by APV", "fTfine_by_APV" },
+    { "time.EventCount_by_APV", "MPD event counter by APV (these should all agree in any one event)", "fEventCount_by_APV" },
+    { "time.T_ns_by_APV", "Time stamp in ns relative to coarse T_ref", "fTimeStamp_ns_by_APV" },
+    { "time.Tdiff_mpdcoarse_TS", "Differece between MPD_TS - TS_timestamp/6", "fTdiff_mpdcoarse_TS_by_APV" },
+    { nullptr },
+  };
+  status = DefineVarsFromList(vartiming, mode);
+  if (ret == kOK && status != kOK)
+    ret = status;
+
+  status = DefineVarsFromList(varClus, mode);
+  if (ret == kOK && status != kOK)
+    ret = status;
+
+  return ret;
 }
 
 //____________________________________________________________________________________
@@ -1179,6 +1203,8 @@ Int_t THcLADGEMModule::Decode(const THaEvData &evdata) {
   vector<Int_t> &rawADC                     = fRawADC_APV;
   vector<Double_t> &pedsubADC               = fPedSubADC_APV; // ped-subtracted, not necessarily common-mode subtracted
   vector<Double_t> &commonModeSubtractedADC = fCommonModeSubtractedADC_APV;
+
+  const ULong64_t evtime = evdata.GetEvTime();
 
   int apvcounter  = 0;
   bool firstevent = true;
@@ -1220,8 +1246,20 @@ Int_t THcLADGEMModule::Decode(const THaEvData &evdata) {
             hMPD_FineTimeStamp_vs_Fiber->Fill( fiber, fTfine_by_APV[apvcounter] * 4.0 );
           }
           */
+          /*
+          Per Ben Raydo:
+          This MPD timestamp isn't complete (a bug between the MPD<->SSP/VTP decoding) so only some of the bits are usable. I think the usable bits are:
 
-          Long64_t Tcoarse = Thigh << 16 | (Tlow << 8);
+          "TIMESTAMP_COARSE0" <= bits 15:0 coarse timestamp from the MPD
+          "TIMESTAMP_COARSE1 bits 3:0" <= bits 19:16 coarse timestamp from the MPD
+
+          So you should ignore "TIMESTAMP_COARSE1" bits 23:4...and in the end you should have a 20bit coarse timestamp from the two words pieced together as described above.  
+
+          This coarse timestamp should be possible to determine from the TS timestamp. It would be something like:
+          MPD 20bit coarse timestamp = ((TS timestamp + C) / 6) & 0xFFFFF
+          Where C is some integer constant (should be same for all runs) that should be some number 0 to ~50
+          */
+          ULong64_t Tcoarse = (Thigh & 0x0000000F) << 16 | (Tlow >> 8);
           double Tc        = double(Tcoarse);
 
           if (EvCnt == 0)
@@ -1235,6 +1273,10 @@ Int_t THcLADGEMModule::Decode(const THaEvData &evdata) {
           // "reference" APV
           fTcoarse_by_APV[apvcounter] = Tc - fT0_by_APV[apvcounter] - fTref_coarse;
 
+          const ULong64_t ts_coarse = (evtime / 6) & 0xFFFFFULL;
+          fTdiff_mpdcoarse_TS_by_APV[apvcounter] =
+              static_cast<double>(Tcoarse) - static_cast<double>(ts_coarse);
+
           // FIXME: hard-coded constants from SBS-offline
           // We probably don't want to hard-code 24 ns and 4 ns here for the units of
           // Tcoarse and Tfine, but this should be fine for initial checkout of decoding:
@@ -1246,8 +1288,8 @@ Int_t THcLADGEMModule::Decode(const THaEvData &evdata) {
     }
 
     // Common-mode flags
-    Bool_t CM_ENABLED        = fCommonModeFlag != 0 && fCommonModeFlag != 1 && !fPedestalMode;
-    Bool_t BUILD_ALL_SAMPLES = !fOnlineZeroSuppression;
+    Bool_t CM_ENABLED        = fOnlineZeroSuppression && !fPedestalMode;
+    Bool_t BUILD_ALL_SAMPLES = !fOnlineZeroSuppression || fPedestalMode;
     Bool_t CM_OUT_OF_RANGE   = false;
 
     // These are supposed to be obtained from DAQ info
@@ -1295,9 +1337,11 @@ Int_t THcLADGEMModule::Decode(const THaEvData &evdata) {
     BUILD_ALL_SAMPLES = cm_flags % 2;
 
     if (!BUILD_ALL_SAMPLES && !CM_ENABLED) { // This should never happen: skip this APV card
+      apvcounter++;
       continue;
     }
     if (CM_OUT_OF_RANGE && !BUILD_ALL_SAMPLES) { // this should also never happen: skip this APV card:
+      apvcounter++;
       continue;
     }
 
@@ -1601,6 +1645,9 @@ Int_t THcLADGEMModule::Decode(const THaEvData &evdata) {
             if (fNeventsOnlineBias_by_APV[apvcounter] >=
                 std::min(UInt_t(100), std::max(UInt_t(10), fN_MPD_TIME_SAMP * fNeventsCommonModeLookBack))) {
               CMbias = fCommonModeOnlineBiasRollingAverage_by_APV[apvcounter];
+              CommonModeCorrection[isamp] += 2.0*CMbias*(1.0-double(ngood)/double(fN_APV25_CHAN));  // Only apply when rolling average is filled
+            } else {
+              CommonModeCorrection[isamp] = 0.0;
             }
 
             // bias is DEFINED as Online common-mode MINUS correction MINUS "true" common-mode:
@@ -1613,7 +1660,7 @@ Int_t THcLADGEMModule::Decode(const THaEvData &evdata) {
             // = uncorrected ADC + [correction + bias]
             // [...] = correction to be ADDED to ADC
             // --> corrected correction = correction + bias
-            CommonModeCorrection[isamp] += 2.0 * CMbias * (1.0 - double(ngood) / double(fN_APV25_CHAN));
+            //CommonModeCorrection[isamp] += 2.0 * CMbias * (1.0 - double(ngood) / double(fN_APV25_CHAN));
           }
         }
       } // Here we are done with common mode stuff
@@ -3205,11 +3252,42 @@ double THcLADGEMModule::GetCommonModeCorrection(int isamp, const mpdmap_t &apvin
 
         std::sort(sortedADCs.begin(), sortedADCs.end());
 
-        for (int k = fCommonModeNstripRejectLow; k < ngoodhits - fCommonModeNstripRejectHigh; k++) {
-          cm_temp += sortedADCs[k];
-          stripcount++;
+        int firststrip = 0;
+        double mindiff = sortedADCs.back() - sortedADCs.front();
+        int windowsize = fCommonModeMinStripsInRange;  // May need to revist this definition if we want smaller or larger windows for corrections
+        for( int j=0; j<=int(sortedADCs.size()) - windowsize; j++ ){
+          double diff = sortedADCs[j + windowsize - 1] - sortedADCs[j];
+          if( diff < mindiff ){
+            mindiff = diff;
+            firststrip = j;
+            double sum = 0.0;
+            for( int k=j; k<j+windowsize; k++ ){
+              sum += sortedADCs[k];
+            }
+            cm_temp = sum/double(windowsize);
+          }
         }
-        CMcorrection = fCM_online[isamp] - cm_temp / double(stripcount);
+        // We average all the strips within +/-3*sigma_ped of this cm_temp value
+        stripcount=0;
+        double sumADC =0.0;
+        for( int ihit=0; ihit<ngood; ihit++ ){
+          int iraw = isamp + fN_MPD_TIME_SAMP*goodhits[ihit];
+          int strip = fStripAPV[iraw];
+          double pedRMS = ( apvinfo.axis == LADGEM::kUaxis ) ? fPedRMSU[strip] : fPedRMSV[strip];
+          
+          if( fabs( fPedSubADC_APV[iraw] - cm_temp ) <= 3.0*pedRMS*fRMS_ConversionFactor ){
+            sumADC += fPedSubADC_APV[iraw];
+            stripcount++;
+          }
+        }
+
+        if( stripcount >= windowsize ){ // Check if there were more strips within 3 sigma than in our orginal window
+          cm_temp = sumADC/double(stripcount);
+          CMcorrection = fCM_online[isamp] - cm_temp;
+        } else {
+          CMcorrection = 0;
+        }
+
       }
     } else if (fCommonModeFlag == 1) {
 
@@ -3237,10 +3315,10 @@ double THcLADGEMModule::GetCommonModeCorrection(int isamp, const mpdmap_t &apvin
 
           if (iter > 0) {
             maxtemp = cm_temp + fCommonModeDanningMethod_NsigmaCut * rmstemp * fRMS_ConversionFactor;
-            mintemp = cm_temp + fCommonModeDanningMethod_NsigmaCut * rmstemp * fRMS_ConversionFactor;
+            mintemp = cm_temp - fCommonModeDanningMethod_NsigmaCut * rmstemp * fRMS_ConversionFactor;
           }
 
-          if (ADCtemp >= mintemp && ADCtemp >= maxtemp) {
+          if (ADCtemp >= mintemp && ADCtemp <= maxtemp) {
             nstripsinrange++;
             sumADCinrange += ADCtemp;
           }
