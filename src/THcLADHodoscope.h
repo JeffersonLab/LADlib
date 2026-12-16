@@ -63,6 +63,7 @@ public:
   Double_t GetTDCThrs() const { return fTdc_Thrs; }
   Double_t GetEdep2MeV_int(Int_t iii) const { return fEdep2MeV_int[iii]; }
   Double_t GetEdep2MeV_amp(Int_t iii) const { return fEdep2MeV_amp[iii]; }
+  Double_t GetHodoGainCorr(Int_t iii) const { return fHodoGainCorr[iii]; }
   TVector3 GetHitPositionLab(Int_t iplane, Int_t ipaddle, Double_t ypos );
   TClonesArray *GetLADGoodHits() { return fGoodLADHits; }
   TClonesArray *GetLADHits(Int_t plane) { return fPlanes[plane]->GetHits(); }
@@ -120,6 +121,8 @@ protected:
 
   Double_t *fEdep2MeV_int; // [fMaxHodoScin]
   Double_t *fEdep2MeV_amp; // [fMaxHodoScin]
+  // Per-run PMT gain-drift correction per bar (ladhodo_gaincorr, default 1), already folded into fEdep2MeV_int/amp
+  std::vector<Double_t> fHodoGainCorr;
 
   THcLADHodoPlane **fPlanes;
   char **fPlaneNames;

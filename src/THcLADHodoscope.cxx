@@ -439,6 +439,23 @@ Int_t THcLADHodoscope::ReadDatabase(const TDatime &date) {
 
   gHcParms->LoadParmValues((DBRequest *)&list4, prefix_lad);
 
+  // PMT gain drift within an HV period: per-bar factor on the energy constants (not on the raw ADC, which the
+  // time-walk correction uses), set run by run from a run-block file (g_ctp_lad_hodo_gaincorr_filename, loaded with
+  // the run number). Same layout as ladhodo_adcInt2MeV. Missing: 1 for every bar.
+  fHodoGainCorr.assign(fMaxHodoScin, 1.0);
+  DBRequest list7[] = {{"ladhodo_gaincorr", fHodoGainCorr.data(), kDouble, (UInt_t)fMaxHodoScin, 1}, {0}};
+  gHcParms->LoadParmValues((DBRequest *)&list7, prefix_lad);
+  Double_t gmin = 1.0, gmax = 1.0;
+  for (int i = 0; i < fMaxHodoScin; i++) {
+    fEdep2MeV_int[i] *= fHodoGainCorr[i];
+    fEdep2MeV_amp[i] *= fHodoGainCorr[i];
+    gmin = TMath::Min(gmin, fHodoGainCorr[i]);
+    gmax = TMath::Max(gmax, fHodoGainCorr[i]);
+  }
+  if (gmin != 1.0 || gmax != 1.0)
+    cout << "THcLADHodoscope::ReadDatabase: ladhodo_gaincorr applied to the energy constants, factors " << gmin
+         << " to " << gmax << endl;
+
   return kOK;
 }
 
